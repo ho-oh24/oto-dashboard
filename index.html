@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>oto ダッシュボード</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&family=IBM+Plex+Sans+JP:wght@400;500;700&display=swap">
+<style>
+/* 1カラムのカード。上にタブ、カードはIssue 1件。データはすべてGitHubのIssue（ラベルとコメント）にあり、このページは何も持たない。 */
+:root {
+  --bg: #f3f4f2; --surface: #ffffff; --fg: #1d2321; --muted: #5e6864; --line: #d7dcd9;
+  --accent: #2c6a6e; --accent-fg: #ffffff;
+  --ok: #2f7a43; --ok-bg: #e3f1e6; --ng: #b2472b; --ng-bg: #f8e6e0; --wait-bg: #eceeed;
+  --font-body: "IBM Plex Sans JP", "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141817; --surface: #1c2220; --fg: #e4e9e6; --muted: #98a39e; --line: #2f3835;
+    --accent: #6fb3b7; --accent-fg: #0f1413; --ok: #7cc790; --ok-bg: #1d3324; --ng: #ec8c70; --ng-bg: #3a221b; --wait-bg: #252c2a;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 15px; line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-top: calc(16px + env(safe-area-inset-top, 0px)); padding-bottom: calc(48px + env(safe-area-inset-bottom, 0px));
+}
+main { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+h1 { font-size: 20px; margin: 0; flex: 1; letter-spacing: .02em; }
+h2 { font-size: 13px; margin: 0; color: var(--muted); font-weight: 500; letter-spacing: .06em; }
+nav.tabs { display: flex; gap: 2px; overflow-x: auto; border-bottom: 1px solid var(--line); scrollbar-width: none; }
+nav.tabs button { flex: none; border: none; background: none; padding: 9px 12px; color: var(--muted); border-bottom: 2px solid transparent; border-radius: 0; margin-bottom: -1px; font-size: 14px; font-variant-numeric: tabular-nums; }
+nav.tabs button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); font-weight: 700; }
+.lead { margin: 0; color: var(--muted); font-size: 13.5px; }
+.notice { font-size: 13.5px; color: var(--muted); padding: 12px 14px; border: 1px dashed var(--line); border-radius: 8px; }
+.list { display: flex; flex-direction: column; gap: 10px; }
+article.card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.top { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.num { font-family: var(--font-mono); font-size: 13px; color: var(--accent); text-decoration: none; }
+.title { font-weight: 700; flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.pill { font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--wait-bg); color: var(--muted); white-space: nowrap; }
+.pill.ng { background: var(--ng-bg); color: var(--ng); }
+.exe { font-family: var(--font-mono); font-size: 13px; background: var(--wait-bg); padding: 2px 8px; border-radius: 5px; align-self: flex-start; overflow-wrap: anywhere; }
+ol.steps, ul.plain { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
+.muted { margin: 0; font-size: 13.5px; color: var(--muted); overflow-wrap: anywhere; }
+details { font-size: 13.5px; } details summary { cursor: pointer; color: var(--muted); }
+.quote { font-size: 13.5px; background: var(--wait-bg); padding: 8px 10px; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.quote.ng { background: var(--ng-bg); }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+button { font: inherit; font-size: 15px; border-radius: 6px; padding: 8px 18px; cursor: pointer; border: 1px solid var(--line); background: var(--surface); color: var(--fg); }
+button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.ok { border-color: var(--ok); color: var(--ok); } button.ng { border-color: var(--ng); color: var(--ng); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+button.link { border: none; background: none; padding: 6px; color: var(--muted); font-size: 13.5px; text-decoration: underline; }
+button.small { font-size: 13px; padding: 4px 10px; }
+button:disabled { opacity: .5; cursor: default; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.seg button { border: none; border-radius: 0; padding: 6px 12px; font-size: 13px; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); font-weight: 700; }
+textarea, input[type=text], input[type=password] { width: 100%; font: inherit; font-size: 16px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
+textarea { resize: vertical; min-height: 4.5em; }
+.err { color: var(--ng); font-size: 13.5px; overflow-wrap: anywhere; }
+.form { display: flex; flex-direction: column; gap: 10px; }
+label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>oto</h1>
+    <button class="small" id="reload">更新</button>
+    <button class="link" id="open-settings">設定</button>
+  </header>
+  <nav class="tabs" id="tabs" role="tablist"></nav>
+  <div id="status" class="notice">読み込み中です。</div>
+  <section id="view" class="list"></section>
+  <section id="settings" class="form" hidden>
+    <p class="lead">GitHubのトークンとリポジトリを入れてください。この端末のブラウザにだけ保存され、GitHub以外には送りません。トークンは「Issues: Read and write」だけを付けた fine-grained token で足ります。</p>
+    <label class="f">リポジトリ（owner/name）<input type="text" id="set-repo" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="owner/name"></label>
+    <label class="f">トークン<input type="password" id="set-token" autocomplete="off" placeholder="github_pat_..."></label>
+    <div class="actions"><button class="primary" id="set-save">保存して読み込む</button><button class="link" id="set-clear">この端末から消す</button></div>
+    <div class="err" id="set-err"></div>
+  </section>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const store = {
+    get(k) { try { return localStorage.getItem("oto-dash:" + k) || ""; } catch (e) { return ""; } },
+    set(k, v) { try { v ? localStorage.setItem("oto-dash:" + k, v) : localStorage.removeItem("oto-dash:" + k); } catch (e) {} },
+  };
+  const READY = ["着手OK", "要件を詰める", "保留"];
+  const TABS = [
+    ["review", "確認待ち"], ["ready", "着手OK"], ["spec", "要件を詰める"], ["active", "進行中"], ["hold", "保留"], ["memo", "メモ"],
+  ];
+  let cfg = { repo: store.get("repo"), token: store.get("token") };
+  let issues = [], comments = {}, tab = store.get("tab") || "review", busy = new Set(), errs = {}, drafts = {}, ngOpen = new Set();
+
+  // ---- GitHub API ----
+  async function api(path, opts) {
+    opts = opts || {};
+    const res = await fetch("https://api.github.com" + path, {
+      method: opts.method || "GET",
+      headers: Object.assign({ "Accept": "application/vnd.github+json", "Authorization": "Bearer " + cfg.token, "X-GitHub-Api-Version": "2022-11-28" }, opts.body ? { "Content-Type": "application/json" } : {}),
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
+    if (res.status === 404 && opts.allow404) return null;
+    if (!res.ok) {
+      let msg = res.status + " " + res.statusText;
+      try { const j = await res.json(); if (j && j.message) msg = res.status + " " + j.message; } catch (e) {}
+      const err = new Error(msg); err.status = res.status; throw err;
+    }
+    if (res.status === 204) return null;
+    return { data: await res.json(), link: res.headers.get("link") || "" };
+  }
+  async function all(path) {
+    let out = [], page = 1;
+    for (;;) {
+      const r = await api(path + (path.includes("?") ? "&" : "?") + "per_page=100&page=" + page);
+      out = out.concat(r.data);
+      if (!/rel="next"/.test(r.link) || page > 20) return out;
+      page++;
+    }
+  }
+  const R = () => "/repos/" + cfg.repo;
+  const enc = encodeURIComponent;
+
+  // ---- model ----
+  const labelsOf = (i) => i.labels.map((l) => l.name);
+  function groupOf(i) {
+    const L = labelsOf(i);
+    if (L.includes("確認待ち")) return "review";
+    if (L.includes("作業中") || L.includes("差し戻し")) return "active";
+    if (L.includes("着手OK")) return "ready";
+    if (L.includes("保留")) return "hold";
+    return "spec";
+  }
+  function section(body, heading) {
+    const m = new RegExp("^##[ \\t]*" + heading + "[ \\t]*$([\\s\\S]*?)(?=^##\\s|(?![\\s\\S]))", "m").exec((body || "").replace(/\r\n?/g, "\n"));
+    return m ? m[1] : null;
+  }
+  const bullets = (text) => (text || "").split(/\r?\n/).map((l) => l.match(/^\s*(?:[-*]|\d+[.)])\s+(.*)$/)).filter(Boolean).map((m) => m[1].trim());
+  const lastWith = (list, heading) => { for (let k = list.length - 1; k >= 0; k--) if (section(list[k].body, heading) != null) return k; return -1; };
+
+  async function loadAll() {
+    $("status").hidden = false; $("status").textContent = "読み込み中です。";
+    try {
+      issues = (await all(R() + "/issues?state=open")).filter((i) => !i.pull_request);
+      render();
+      const need = issues.filter((i) => ["review", "spec", "active"].includes(groupOf(i)) || labelsOf(i).includes("保留"));
+      await pool(need, 6, async (i) => { comments[i.number] = await all(R() + "/issues/" + i.number + "/comments"); });
+      $("status").hidden = true;
+    } catch (e) {
+      $("status").hidden = false;
+      $("status").textContent = e.status === 401 ? "トークンが通りませんでした。設定から入れ直してください。" : e.status === 404 ? "リポジトリが見つかりません。名前とトークンの対象を確かめてください。" : "読み込めませんでした（" + e.message + "）。";
+    }
+    render();
+  }
+  async function pool(list, n, fn) {
+    let k = 0; const run = async () => { while (k < list.length) { const i = list[k++]; try { await fn(i); } catch (e) {} } };
+    await Promise.all(Array.from({ length: n }, run));
+  }
+
+  // ---- actions ----
+  async function act(i, fn) {
+    const id = i.number; busy.add(id); delete errs[id]; render();
+    try { await fn(); } catch (e) { errs[id] = "うまくいきませんでした（" + e.message + "）。"; }
+    busy.delete(id);
+    try {
+      const r = await api(R() + "/issues/" + id, { allow404: true });
+      if (r) { const fresh = r.data; issues = fresh.state === "open" ? issues.map((x) => (x.number === id ? fresh : x)) : issues.filter((x) => x.number !== id); }
+      comments[id] = await all(R() + "/issues/" + id + "/comments");
+    } catch (e) {}
+    render();
+  }
+  const comment = (id, body) => api(R() + "/issues/" + id + "/comments", { method: "POST", body: { body } });
+  const addLabels = (id, labels) => api(R() + "/issues/" + id + "/labels", { method: "POST", body: { labels } });
+  const removeLabel = (id, name) => api(R() + "/issues/" + id + "/labels/" + enc(name), { method: "DELETE", allow404: true });
+
+  const okReview = (i) => act(i, async () => {
+    await comment(i.number, "確認OK（ダッシュボードから）");
+    await removeLabel(i.number, "確認待ち");
+    await api(R() + "/issues/" + i.number, { method: "PATCH", body: { state: "closed", state_reason: "completed" } });
+  });
+  const ngReview = (i, text) => act(i, async () => {
+    await comment(i.number, "## 確認NG\n\n" + text.split(/\r?\n/).map((l) => "> " + l).join("\n") + "\n\n（ダッシュボードから）");
+    await removeLabel(i.number, "確認待ち");
+    await addLabels(i.number, ["差し戻し"]);
+    ngOpen.delete(i.number); delete drafts["ng" + i.number];
+  });
+  const setReady = (i, name) => act(i, async () => {
+    for (const r of READY) if (r !== name && labelsOf(i).includes(r)) await removeLabel(i.number, r);
+    if (!labelsOf(i).includes(name)) await addLabels(i.number, [name]);
+  });
+  const answer = (i, text) => act(i, async () => { await comment(i.number, "## 答え\n\n" + text); delete drafts["ans" + i.number]; });
+
+  // ---- render ----
+  function render() {
+    const setup = !cfg.repo || !cfg.token;
+    $("settings").hidden = !setup && !settingsOpen;
+    $("tabs").hidden = $("view").hidden = setup || settingsOpen;
+    if (setup || settingsOpen) { $("status").hidden = true; $("set-repo").value = $("set-repo").value || cfg.repo; return; }
+    const counts = {}; for (const [k] of TABS) counts[k] = 0; for (const i of issues) counts[groupOf(i)]++;
+    const tabs = $("tabs"); tabs.replaceChildren();
+    for (const [k, label] of TABS) {
+      const b = el("button", null, label + (k === "memo" ? "" : " " + counts[k]));
+      b.setAttribute("role", "tab"); b.setAttribute("aria-selected", String(tab === k));
+      b.onclick = () => { tab = k; store.set("tab", k); render(); };
+      tabs.append(b);
+    }
+    const v = $("view"); v.replaceChildren();
+    if (tab === "memo") { v.append(memoForm()); return; }
+    const list = issues.filter((i) => groupOf(i) === tab).sort((a, b) => b.number - a.number);
+    const lead = {
+      review: "exeで確かめて、OKかNGを付けてください。OKでIssueを閉じ、NGは一言添えると「差し戻し」になります。",
+      ready: "要件が決まっていて、実装役にそのまま渡せるもの。実装役には「#番号をやって」と渡すか、統合役（Claude）に割り振りを頼んでください。",
+      spec: "渡す前に決めることがあるもの。質問に答えると、翌朝の統合で統合役がIssueに書き足して「着手OK」に移します。",
+      active: "実装役が作業中のものと、差し戻したもの。",
+      hold: "今は手を付けないもの。",
+    }[tab];
+    v.append(el("p", "lead", lead));
+    if (!list.length) { v.append(el("div", "notice", "ありません。")); return; }
+    for (const i of list) v.append(card(i));
+  }
+
+  function head(i) {
+    const top = el("div", "top");
+    const a = el("a", "num", "#" + i.number); a.href = i.html_url; a.target = "_blank"; a.rel = "noopener";
+    top.append(a, el("span", "title", i.title));
+    for (const L of labelsOf(i)) if (L === "作業中" || L === "差し戻し") top.append(el("span", "pill" + (L === "差し戻し" ? " ng" : ""), L));
+    return top;
+  }
+
+  function card(i) {
+    const c = el("article", "card"); c.append(head(i));
+    const cs = comments[i.number];
+    const g = groupOf(i), id = i.number, dis = busy.has(id);
+    if (g === "review") {
+      if (!cs) c.append(el("p", "muted", "確認手順を読み込み中…"));
+      else {
+        const k = lastWith(cs, "確認手順");
+        if (k < 0) c.append(el("p", "muted", "確認手順のコメントがありません。Issueを開いて試してください。"));
+        else {
+          const body = cs[k].body;
+          const sec = section(body, "確認手順");
+          const exe = /^exe:\s*(.+)$/m.exec(sec || ""); if (exe) c.append(el("div", "exe", exe[1].trim()));
+          const ol = el("ol", "steps"); for (const s of bullets(sec)) ol.append(el("li", null, s)); c.append(ol);
+          const interp = bullets(section(body, "解釈・決めたこと"));
+          if (interp.length) { const d = el("details"); d.append(el("summary", null, "実装役の解釈・決めたこと（" + interp.length + "）")); const ul = el("ul", "plain"); for (const s of interp) ul.append(el("li", null, s)); d.append(ul); c.append(d); }
+        }
+      }
+      if (!ngOpen.has(id)) {
+        const row = el("div", "actions");
+        const ok = el("button", "ok", "OK"); ok.disabled = dis; ok.onclick = () => okReview(i);
+        const ng = el("button", "ng", "NG"); ng.disabled = dis; ng.onclick = () => { ngOpen.add(id); render(); const t = $("ng-" + id); if (t) t.focus(); };
+        row.append(ok, ng); c.append(row);
+      } else {
+        const t = el("textarea"); t.id = "ng-" + id; t.placeholder = "どこが違うか、どうなってほしいか"; t.value = drafts["ng" + id] || "";
+        t.oninput = () => { drafts["ng" + id] = t.value; };
+        const row = el("div", "actions");
+        const send = el("button", "ng", "NGで差し戻す"); send.disabled = dis;
+        send.onclick = () => { const s = t.value.trim(); if (!s) { t.focus(); return; } ngReview(i, s); };
+        const cancel = el("button", "link", "やめる"); cancel.onclick = () => { ngOpen.delete(id); render(); };
+        row.append(send, cancel); c.append(t, row);
+      }
+    } else if (g === "active") {
+      if (cs) { const k = lastWith(cs, "確認NG"); if (k >= 0) c.append(el("div", "quote ng", section(cs[k].body, "確認NG").replace(/^>\s?/gm, "").replace(/（ダッシュボードから）\s*$/, "").trim())); }
+    } else {
+      c.append(readySeg(i));
+      if (g === "spec" || g === "hold") {
+        if (cs) {
+          const k = lastWith(cs, "質問");
+          if (k >= 0) {
+            const qsec = section(cs[k].body, "質問");
+            const ol = el("ol", "steps"); for (const q of bullets(qsec)) ol.append(el("li", null, q)); c.append(ol);
+            const answered = cs.slice(k + 1).some((x) => section(x.body, "答え") != null);
+            if (answered) c.append(el("p", "muted", "答え済み。翌朝の統合でIssueに反映します。"));
+            const t = el("textarea"); t.id = "ans-" + id; t.placeholder = "答え・補足（番号を付けると助かります）"; t.value = drafts["ans" + id] || "";
+            t.oninput = () => { drafts["ans" + id] = t.value; };
+            const row = el("div", "actions");
+            const b = el("button", "primary", answered ? "答えを足す" : "答える"); b.disabled = dis;
+            b.onclick = () => { const s = t.value.trim(); if (!s) { t.focus(); return; } answer(i, s); };
+            row.append(b); c.append(t, row);
+          } else if (g === "spec") c.append(el("p", "muted", "質問はまだありません。翌朝の統合で統合役が書きます。"));
+        }
+      }
+    }
+    if (errs[id]) c.append(el("div", "err", errs[id]));
+    return c;
+  }
+
+  function readySeg(i) {
+    const row = el("div", "actions");
+    const seg = el("div", "seg"); seg.setAttribute("role", "group"); seg.setAttribute("aria-label", "着手できるか");
+    const L = labelsOf(i);
+    for (const r of READY) {
+      const b = el("button", null, r); b.setAttribute("aria-pressed", String(L.includes(r))); b.disabled = busy.has(i.number);
+      b.onclick = () => { if (!L.includes(r)) setReady(i, r); };
+      seg.append(b);
+    }
+    row.append(seg); return row;
+  }
+
+  let memoErr = "", memoBusy = false;
+  function memoForm() {
+    const f = el("div", "form");
+    f.append(el("p", "lead", "気づいたことを書いてください。Issueとして立て（ラベル「未整理」）、翌朝の統合で統合役が整えます。1行目が題名になります。"));
+    const t = el("textarea"); t.id = "memo"; t.value = drafts.memo || ""; t.placeholder = "例: ピアノロールでCtrl+ホイールの拡大が逆向きに感じる"; t.oninput = () => { drafts.memo = t.value; };
+    const row = el("div", "actions");
+    const b = el("button", "primary", "Issueにする"); b.disabled = memoBusy;
+    b.onclick = async () => {
+      const s = t.value.trim(); if (!s) { t.focus(); return; }
+      const lines = s.split(/\r?\n/); const title = lines[0].slice(0, 120);
+      memoBusy = true; memoErr = ""; render();
+      try {
+        const r = await api(R() + "/issues", { method: "POST", body: { title, body: (lines.length > 1 ? lines.slice(1).join("\n").trim() + "\n\n" : "") + "（ダッシュボードのメモから）", labels: ["未整理"] } });
+        drafts.memo = ""; memoErr = "#" + r.data.number + " を立てました。";
+      } catch (e) { memoErr = "立てられませんでした（" + e.message + "）。"; }
+      memoBusy = false; render();
+    };
+    row.append(b); f.append(t, row);
+    if (memoErr) f.append(el("div", memoErr.startsWith("#") ? "muted" : "err", memoErr));
+    return f;
+  }
+
+  // ---- settings ----
+  let settingsOpen = false;
+  $("open-settings").onclick = () => { settingsOpen = !settingsOpen; $("set-repo").value = cfg.repo; $("set-token").value = ""; render(); };
+  $("set-save").onclick = () => {
+    const repo = $("set-repo").value.trim().replace(/^https:\/\/github\.com\//, "").replace(/\/$/, "");
+    const token = $("set-token").value.trim() || cfg.token;
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) { $("set-err").textContent = "リポジトリは owner/name の形で入れてください。"; return; }
+    if (!token) { $("set-err").textContent = "トークンを入れてください。"; return; }
+    cfg = { repo, token }; store.set("repo", repo); store.set("token", token);
+    $("set-err").textContent = ""; settingsOpen = false; $("set-token").value = ""; loadAll();
+  };
+  $("set-clear").onclick = () => { store.set("repo", ""); store.set("token", ""); cfg = { repo: "", token: "" }; issues = []; settingsOpen = false; render(); };
+  $("reload").onclick = () => { if (cfg.repo && cfg.token) loadAll(); };
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && cfg.repo && cfg.token && !busy.size) loadAll(); });
+
+  render();
+  if (cfg.repo && cfg.token) loadAll();
+})();
+</script>
+</body>
+</html>
