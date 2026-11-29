@@ -25,6 +25,7 @@
   }
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 15px; line-height: 1.6;
@@ -59,6 +60,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
 button.ok { border-color: var(--ok); color: var(--ok); } button.ng { border-color: var(--ng); color: var(--ng); }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 button.link { border: none; background: none; padding: 6px; color: var(--muted); font-size: 13.5px; text-decoration: underline; }
+button.link.danger { color: var(--ng); margin-left: auto; }
 button.small { font-size: 13px; padding: 4px 10px; }
 button:disabled { opacity: .5; cursor: default; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
@@ -104,7 +106,7 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
     ["review", "確認待ち"], ["ready", "着手OK"], ["spec", "要件を詰める"], ["active", "進行中"], ["hold", "保留"], ["memo", "メモ"],
   ];
   let cfg = { repo: store.get("repo"), token: store.get("token") };
-  let issues = [], comments = {}, tab = store.get("tab") || "review", busy = new Set(), errs = {}, drafts = {}, ngOpen = new Set();
+  let issues = [], comments = {}, tab = store.get("tab") || "review", busy = new Set(), errs = {}, drafts = {}, ngOpen = new Set(), cmOpen = new Set();
 
   // ---- GitHub API ----
   async function api(path, opts) {
@@ -157,7 +159,7 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
     try {
       issues = (await all(R() + "/issues?state=open")).filter((i) => !i.pull_request);
       render();
-      const need = issues.filter((i) => ["review", "spec", "active"].includes(groupOf(i)) || labelsOf(i).includes("保留"));
+      const need = issues;
       await pool(need, 6, async (i) => { comments[i.number] = await all(R() + "/issues/" + i.number + "/comments"); });
       $("status").hidden = true;
     } catch (e) {
@@ -201,6 +203,20 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
   const setReady = (i, name) => act(i, async () => {
     for (const r of READY) if (r !== name && labelsOf(i).includes(r)) await removeLabel(i.number, r);
     if (!labelsOf(i).includes(name)) await addLabels(i.number, [name]);
+  });
+  const say = (i, text) => act(i, async () => { await comment(i.number, text); cmOpen.delete(i.number); delete drafts["cm" + i.number]; });
+  const removeIssue = (i) => act(i, async () => {
+    try {
+      const res = await fetch("https://api.github.com/graphql", {
+        method: "POST", headers: { "Authorization": "Bearer " + cfg.token, "Content-Type": "application/json" },
+        body: JSON.stringify({ query: "mutation($id:ID!){deleteIssue(input:{issueId:$id}){clientMutationId}}", variables: { id: i.node_id } }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok || (j.errors && j.errors.length)) throw new Error((j.errors && j.errors[0] && j.errors[0].message) || j.message || res.status + " " + res.statusText);
+    } catch (e) {
+      throw new Error(e.message + "。トークンの権限に Administration（Read and write）を足すと消せることがあります");
+    }
+    issues = issues.filter((x) => x.number !== i.number);
   });
   const answer = (i, text) => act(i, async () => { await comment(i.number, "## 答え\n\n" + text); delete drafts["ans" + i.number]; });
 
@@ -295,8 +311,32 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
         }
       }
     }
+    c.append(footer(i));
     if (errs[id]) c.append(el("div", "err", errs[id]));
     return c;
+  }
+
+  // どのタブのカードからも、コメントと削除ができる。
+  function footer(i) {
+    const id = i.number, dis = busy.has(id), wrap = el("div", "form");
+    if (cmOpen.has(id)) {
+      const t = el("textarea"); t.id = "cm-" + id; t.placeholder = "Issueへのコメント"; t.value = drafts["cm" + id] || "";
+      t.oninput = () => { drafts["cm" + id] = t.value; };
+      const row = el("div", "actions");
+      const send = el("button", "primary", "コメントする"); send.disabled = dis;
+      send.onclick = () => { const s = t.value.trim(); if (!s) { t.focus(); return; } say(i, s); };
+      const cancel = el("button", "link", "やめる"); cancel.onclick = () => { cmOpen.delete(id); render(); };
+      row.append(send, cancel); wrap.append(t, row);
+    }
+    const row = el("div", "actions");
+    const n = (comments[id] || []).length;
+    if (!cmOpen.has(id)) { const b = el("button", "link", "コメント" + (n ? "（" + n + "件）" : "")); b.disabled = dis; b.onclick = () => { cmOpen.add(id); render(); const t = $("cm-" + id); if (t) t.focus(); }; row.append(b); }
+    const lastC = (comments[id] || [])[n - 1];
+    let last = null; if (lastC) { last = el("details"); last.append(el("summary", null, "最後のコメント")); last.append(el("div", "quote", lastC.body.trim())); }
+    const del = el("button", "link danger", "削除"); del.disabled = dis;
+    del.onclick = () => { if (confirm("#" + id + "「" + i.title + "」を削除します。元に戻せません。")) removeIssue(i); };
+    row.append(del); wrap.append(row); if (last) wrap.append(last);
+    return wrap;
   }
 
   function readySeg(i) {
