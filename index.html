@@ -67,7 +67,9 @@ button:disabled { opacity: .5; cursor: default; }
 .seg button { border: none; border-radius: 0; padding: 6px 12px; font-size: 13px; }
 .seg button + button { border-left: 1px solid var(--line); }
 .seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); font-weight: 700; }
-textarea, input[type=text], input[type=password] { width: 100%; font: inherit; font-size: 16px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
+.search { display: flex; gap: 6px; align-items: center; }
+.search input { flex: 1; min-width: 0; }
+textarea, input[type=text], input[type=password], input[type=search] { width: 100%; font: inherit; font-size: 16px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
 textarea { resize: vertical; min-height: 4.5em; }
 .err { color: var(--ng); font-size: 13.5px; overflow-wrap: anywhere; }
 .form { display: flex; flex-direction: column; gap: 10px; }
@@ -81,6 +83,10 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
     <button class="small" id="reload">更新</button>
     <button class="link" id="open-settings">設定</button>
   </header>
+  <div class="search" id="search-row" role="search">
+    <input type="search" id="search" placeholder="Issueを探す（番号・題名・本文・コメント）" autocomplete="off" spellcheck="false" aria-label="Issueを探す">
+    <button class="link" id="search-clear" hidden>消す</button>
+  </div>
   <nav class="tabs" id="tabs" role="tablist"></nav>
   <div id="status" class="notice">読み込み中です。</div>
   <section id="view" class="list"></section>
@@ -113,6 +119,8 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
     opts = opts || {};
     const res = await fetch("https://api.github.com" + path, {
       method: opts.method || "GET",
+      // GitHubのAPIは max-age=60 を返すので、ブラウザのキャッシュを使うと操作直後の取り直しが古いままになる。
+      cache: "no-store",
       headers: Object.assign({ "Accept": "application/vnd.github+json", "Authorization": "Bearer " + cfg.token, "X-GitHub-Api-Version": "2022-11-28" }, opts.body ? { "Content-Type": "application/json" } : {}),
       body: opts.body ? JSON.stringify(opts.body) : undefined,
     });
@@ -157,16 +165,22 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
   async function loadAll() {
     $("status").hidden = false; $("status").textContent = "読み込み中です。";
     try {
-      issues = (await all(R() + "/issues?state=open")).filter((i) => !i.pull_request);
-      render();
-      const need = issues;
-      await pool(need, 6, async (i) => { comments[i.number] = await all(R() + "/issues/" + i.number + "/comments"); });
+      const fresh = (await all(R() + "/issues?state=open")).filter((i) => !i.pull_request);
+      // 操作中のIssueは、操作の結果を待っている表示を優先する。
+      issues = fresh.filter((i) => !busy.has(i.number)).concat(issues.filter((i) => busy.has(i.number)));
+      softRender();
       $("status").hidden = true;
+      // 画面のIssueが揃ったら、コメントは裏で取り直す（取れたぶんから反映）。
+      let pending = false;
+      await pool(fresh, 6, async (i) => {
+        comments[i.number] = await all(R() + "/issues/" + i.number + "/comments");
+        if (!pending) { pending = true; setTimeout(() => { pending = false; softRender(); }, 300); }
+      });
     } catch (e) {
       $("status").hidden = false;
       $("status").textContent = e.status === 401 ? "トークンが通りませんでした。設定から入れ直してください。" : e.status === 404 ? "リポジトリが見つかりません。名前とトークンの対象を確かめてください。" : "読み込めませんでした（" + e.message + "）。";
     }
-    render();
+    softRender();
   }
   async function pool(list, n, fn) {
     let k = 0; const run = async () => { while (k < list.length) { const i = list[k++]; try { await fn(i); } catch (e) {} } };
@@ -174,36 +188,42 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
   }
 
   // ---- actions ----
-  async function act(i, fn) {
-    const id = i.number; busy.add(id); delete errs[id]; render();
+  // guess: 操作が通った後のIssueの姿（閉じるならnull）。先に画面へ出し、失敗したら取り直しで元に戻る。
+  async function act(i, fn, guess) {
+    const id = i.number; busy.add(id); delete errs[id];
+    if (guess) { const g = guess(Object.assign({}, i, { labels: i.labels.slice() })); issues = g ? issues.map((x) => (x.number === id ? g : x)) : issues.filter((x) => x.number !== id); }
+    render();
     try { await fn(); } catch (e) { errs[id] = "うまくいきませんでした（" + e.message + "）。"; }
     busy.delete(id);
+    softRender();
     try {
-      const r = await api(R() + "/issues/" + id, { allow404: true });
-      if (r) { const fresh = r.data; issues = fresh.state === "open" ? issues.map((x) => (x.number === id ? fresh : x)) : issues.filter((x) => x.number !== id); }
-      comments[id] = await all(R() + "/issues/" + id + "/comments");
+      const [r, cs] = await Promise.all([api(R() + "/issues/" + id, { allow404: true }), all(R() + "/issues/" + id + "/comments")]);
+      issues = issues.filter((x) => x.number !== id);
+      if (r && r.data.state === "open") issues.push(r.data);
+      comments[id] = cs;
     } catch (e) {}
-    render();
+    softRender();
   }
+  const withLabels = (add, drop) => (i) => { i.labels = i.labels.filter((l) => !drop.includes(l.name)).concat(add.filter((n) => !i.labels.some((l) => l.name === n)).map((name) => ({ name }))); return i; };
   const comment = (id, body) => api(R() + "/issues/" + id + "/comments", { method: "POST", body: { body } });
   const addLabels = (id, labels) => api(R() + "/issues/" + id + "/labels", { method: "POST", body: { labels } });
   const removeLabel = (id, name) => api(R() + "/issues/" + id + "/labels/" + enc(name), { method: "DELETE", allow404: true });
 
   const okReview = (i) => act(i, async () => {
-    await comment(i.number, "確認OK（ダッシュボードから）");
-    await removeLabel(i.number, "確認待ち");
+    await Promise.all([comment(i.number, "確認OK（ダッシュボードから）"), removeLabel(i.number, "確認待ち")]);
     await api(R() + "/issues/" + i.number, { method: "PATCH", body: { state: "closed", state_reason: "completed" } });
-  });
+  }, () => null);
   const ngReview = (i, text) => act(i, async () => {
     await comment(i.number, "## 確認NG\n\n" + text.split(/\r?\n/).map((l) => "> " + l).join("\n") + "\n\n（ダッシュボードから）");
-    await removeLabel(i.number, "確認待ち");
-    await addLabels(i.number, ["差し戻し"]);
+    await Promise.all([removeLabel(i.number, "確認待ち"), addLabels(i.number, ["差し戻し"])]);
     ngOpen.delete(i.number); delete drafts["ng" + i.number];
-  });
-  const setReady = (i, name) => act(i, async () => {
-    for (const r of READY) if (r !== name && labelsOf(i).includes(r)) await removeLabel(i.number, r);
-    if (!labelsOf(i).includes(name)) await addLabels(i.number, [name]);
-  });
+  }, withLabels(["差し戻し"], ["確認待ち"]));
+  const setReady = (i, name) => {
+    const drop = READY.filter((r) => r !== name && labelsOf(i).includes(r));
+    return act(i, async () => {
+      await Promise.all(drop.map((r) => removeLabel(i.number, r)).concat(labelsOf(i).includes(name) ? [] : [addLabels(i.number, [name])]));
+    }, withLabels([name], drop));
+  };
   const say = (i, text) => act(i, async () => { await comment(i.number, text); cmOpen.delete(i.number); delete drafts["cm" + i.number]; });
   const removeIssue = (i) => act(i, async () => {
     try {
@@ -221,10 +241,24 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
   const answer = (i, text) => act(i, async () => { await comment(i.number, "## 答え\n\n" + text); delete drafts["ans" + i.number]; });
 
   // ---- render ----
+  // 画面はまるごと作り直すので、入力欄で打っている最中に裏の読み込みで作り直すと、フォーカスや変換中の文字が消える。
+  // 裏からの更新（softRender）は、カード内の入力欄にフォーカスがある間は保留し、離れてから反映する。
+  let deferred = false, pointerDown = false;
+  const typing = () => { const a = document.activeElement; return !!a && (a.tagName === "TEXTAREA" || a.tagName === "INPUT") && $("view").contains(a); };
+  function softRender() { if (typing() || pointerDown) { deferred = true; return; } render(); }
+  function flush() { if (deferred && !typing() && !pointerDown) render(); }
+  // ボタンを押す途中で作り直すとクリックが失われるので、押し終わってから反映する。
+  document.addEventListener("pointerdown", () => { pointerDown = true; }, true);
+  const up = () => setTimeout(() => { pointerDown = false; flush(); }, 50);
+  document.addEventListener("pointerup", up, true);
+  document.addEventListener("pointercancel", up, true);
+  document.addEventListener("focusout", () => setTimeout(flush, 0));
+
   function render() {
+    deferred = false;
     const setup = !cfg.repo || !cfg.token;
     $("settings").hidden = !setup && !settingsOpen;
-    $("tabs").hidden = $("view").hidden = setup || settingsOpen;
+    $("tabs").hidden = $("view").hidden = $("search-row").hidden = setup || settingsOpen;
     if (setup || settingsOpen) { $("status").hidden = true; $("set-repo").value = $("set-repo").value || cfg.repo; return; }
     const counts = {}; for (const [k] of TABS) counts[k] = 0; for (const i of issues) counts[groupOf(i)]++;
     const tabs = $("tabs"); tabs.replaceChildren();
@@ -235,6 +269,9 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
       tabs.append(b);
     }
     const v = $("view"); v.replaceChildren();
+    const q = $("search").value.trim();
+    $("search-clear").hidden = !q;
+    if (q) { renderSearch(v, q); return; }
     if (tab === "memo") { v.append(memoForm()); return; }
     const list = issues.filter((i) => groupOf(i) === tab).sort((a, b) => b.number - a.number);
     const lead = {
@@ -249,16 +286,59 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
     for (const i of list) v.append(card(i));
   }
 
-  function head(i) {
+  // ---- search ----
+  // 開いているIssueは手元の一覧から、番号・題名・本文・ラベル・読み込んだコメントで探す（空白区切りはすべて含むもの）。
+  // 閉じたIssueはGitHubの検索APIで、ボタンを押したときだけ探す。
+  const TAB_NAME = Object.fromEntries(TABS);
+  let closedHits = null, closedFor = "", closedBusy = false, closedErr = "";
+  function matches(i, words) {
+    const hay = ("#" + i.number + "\n" + i.title + "\n" + (i.body || "") + "\n" + labelsOf(i).join(" ") + "\n" + (comments[i.number] || []).map((c) => c.body).join("\n")).toLowerCase();
+    return words.every((w) => /^#?\d+$/.test(w) ? i.number === +w.replace("#", "") || hay.includes(w) : hay.includes(w));
+  }
+  function renderSearch(v, q) {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const hits = issues.filter((i) => matches(i, words)).sort((a, b) => b.number - a.number);
+    v.append(el("p", "lead", "開いているIssueから " + hits.length + " 件。カードはタブと同じように操作できます。"));
+    for (const i of hits) v.append(card(i, true));
+    if (!hits.length) v.append(el("div", "notice", "開いているIssueには見つかりません。"));
+    const box = el("div", "form");
+    if (closedFor !== q) { closedHits = null; closedErr = ""; }
+    if (closedHits == null) {
+      const b = el("button", null, closedBusy ? "閉じたIssueを探しています…" : "閉じたIssueも探す"); b.disabled = closedBusy;
+      b.onclick = () => searchClosed(q);
+      const row = el("div", "actions"); row.append(b); box.append(row);
+    } else {
+      box.append(el("h2", null, "閉じたIssue " + closedHits.length + " 件" + (closedHits.length >= 50 ? "（新しい50件まで）" : "")));
+      for (const i of closedHits) {
+        const c = el("article", "card"); const top = el("div", "top");
+        const a = el("a", "num", "#" + i.number); a.href = i.html_url; a.target = "_blank"; a.rel = "noopener";
+        top.append(a, el("span", "title", i.title), el("span", "pill", "閉じた " + (i.closed_at || "").slice(0, 10)));
+        c.append(top); box.append(c);
+      }
+    }
+    if (closedErr) box.append(el("div", "err", closedErr));
+    v.append(box);
+  }
+  async function searchClosed(q) {
+    closedBusy = true; closedErr = ""; closedFor = q; render();
+    try {
+      const r = await api("/search/issues?per_page=50&sort=created&order=desc&q=" + enc("repo:" + cfg.repo + " is:issue is:closed " + q));
+      closedHits = r.data.items;
+    } catch (e) { closedErr = "探せませんでした（" + e.message + "）。"; }
+    closedBusy = false; softRender();
+  }
+
+  function head(i, showTab) {
     const top = el("div", "top");
     const a = el("a", "num", "#" + i.number); a.href = i.html_url; a.target = "_blank"; a.rel = "noopener";
     top.append(a, el("span", "title", i.title));
+    if (showTab) top.append(el("span", "pill", TAB_NAME[groupOf(i)]));
     for (const L of labelsOf(i)) if (L === "作業中" || L === "差し戻し") top.append(el("span", "pill" + (L === "差し戻し" ? " ng" : ""), L));
     return top;
   }
 
-  function card(i) {
-    const c = el("article", "card"); c.append(head(i));
+  function card(i, showTab) {
+    const c = el("article", "card"); c.append(head(i, showTab));
     const cs = comments[i.number];
     const g = groupOf(i), id = i.number, dis = busy.has(id);
     if (g === "review") {
@@ -366,7 +446,7 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
         const r = await api(R() + "/issues", { method: "POST", body: { title, body: (lines.length > 1 ? lines.slice(1).join("\n").trim() + "\n\n" : "") + "（ダッシュボードのメモから）", labels: ["未整理"] } });
         drafts.memo = ""; memoErr = "#" + r.data.number + " を立てました。";
       } catch (e) { memoErr = "立てられませんでした（" + e.message + "）。"; }
-      memoBusy = false; render();
+      memoBusy = false; softRender();
     };
     row.append(b); f.append(t, row);
     if (memoErr) f.append(el("div", memoErr.startsWith("#") ? "muted" : "err", memoErr));
@@ -386,6 +466,13 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
   };
   $("set-clear").onclick = () => { store.set("repo", ""); store.set("token", ""); cfg = { repo: "", token: "" }; issues = []; settingsOpen = false; render(); };
   $("reload").onclick = () => { if (cfg.repo && cfg.token) loadAll(); };
+  // 変換中（IME）は確定まで待って絞り込む。
+  let composing = false, searchTimer = 0;
+  $("search").addEventListener("compositionstart", () => { composing = true; });
+  $("search").addEventListener("compositionend", () => { composing = false; render(); });
+  $("search").addEventListener("input", () => { if (composing) return; clearTimeout(searchTimer); searchTimer = setTimeout(render, 120); });
+  $("search").addEventListener("keydown", (e) => { if (e.key === "Escape") { $("search").value = ""; render(); } });
+  $("search-clear").onclick = () => { $("search").value = ""; render(); $("search").focus(); };
   document.addEventListener("visibilitychange", () => { if (!document.hidden && cfg.repo && cfg.token && !busy.size) loadAll(); });
 
   render();
