@@ -54,6 +54,9 @@ ol.steps, ul.plain { margin: 0; padding-left: 1.4em; display: flex; flex-directi
 details { font-size: 13.5px; } details summary { cursor: pointer; color: var(--muted); }
 .quote { font-size: 13.5px; background: var(--wait-bg); padding: 8px 10px; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .quote.ng { background: var(--ng-bg); }
+.comment-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.comment-item { display: flex; flex-direction: column; gap: 4px; }
+.comment-meta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 button { font: inherit; font-size: 15px; border-radius: 6px; padding: 8px 18px; cursor: pointer; border: 1px solid var(--line); background: var(--surface); color: var(--fg); }
 button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -84,7 +87,7 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
     <button class="link" id="open-settings">設定</button>
   </header>
   <div class="search" id="search-row" role="search">
-    <input type="search" id="search" placeholder="Issueを探す（番号・題名・本文・コメント）" autocomplete="off" spellcheck="false" aria-label="Issueを探す">
+    <input type="search" id="search" placeholder="全状態・閉じたIssueを探す（番号・題名・本文・コメント）" autocomplete="off" spellcheck="false" aria-label="Issueを探す">
     <button class="link" id="search-clear" hidden>消す</button>
   </div>
   <nav class="tabs" id="tabs" role="tablist"></nav>
@@ -112,7 +115,10 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
     ["review", "確認待ち"], ["ready", "着手OK"], ["spec", "要件を詰める"], ["active", "進行中"], ["hold", "保留"], ["memo", "メモ"],
   ];
   let cfg = { repo: store.get("repo"), token: store.get("token") };
-  let issues = [], comments = {}, tab = store.get("tab") || "review", busy = new Set(), errs = {}, drafts = {}, ngOpen = new Set(), cmOpen = new Set();
+  let issues = [], closedIssues = [], closedLoaded = false, closedLoading = false, closedLoadErr = "";
+  let comments = {}, commentsLoading = new Set(), commentsFailed = new Set();
+  let tab = store.get("tab") || "review", busy = new Set(), errs = {}, drafts = {};
+  let ngOpen = new Set(), cmOpen = new Set(), cmListOpen = new Set(), bodyOpen = new Set(), interpOpen = new Set();
 
   // ---- GitHub API ----
   async function api(path, opts) {
@@ -133,12 +139,13 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
     if (res.status === 204) return null;
     return { data: await res.json(), link: res.headers.get("link") || "" };
   }
-  async function all(path) {
+  async function all(path, maxPages) {
+    const limit = maxPages || 20;
     let out = [], page = 1;
     for (;;) {
       const r = await api(path + (path.includes("?") ? "&" : "?") + "per_page=100&page=" + page);
       out = out.concat(r.data);
-      if (!/rel="next"/.test(r.link) || page > 20) return out;
+      if (!/rel="next"/.test(r.link) || page >= limit) return out;
       page++;
     }
   }
@@ -161,13 +168,68 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
   }
   const bullets = (text) => (text || "").split(/\r?\n/).map((l) => l.match(/^\s*(?:[-*]|\d+[.)])\s+(.*)$/)).filter(Boolean).map((m) => m[1].trim());
   const lastWith = (list, heading) => { for (let k = list.length - 1; k >= 0; k--) if (section(list[k].body, heading) != null) return k; return -1; };
+  function fmtTime(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (isNaN(d)) return iso.slice(0, 16).replace("T", " ");
+    const p = (n) => String(n).padStart(2, "0");
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+  }
 
-  async function loadAll() {
+  function mergeClosed(items) {
+    const openIds = new Set(issues.map((x) => x.number));
+    const map = new Map(closedIssues.map((x) => [x.number, x]));
+    for (const item of items) {
+      if (!item || item.pull_request || item.state !== "closed") continue;
+      if (busy.has(item.number) || openIds.has(item.number)) continue;
+      map.set(item.number, item);
+    }
+    closedIssues = Array.from(map.values()).filter((x) => busy.has(x.number) || !openIds.has(x.number));
+  }
+
+  async function loadClosed(forceFull) {
+    if (closedLoading) return;
+    closedLoading = true; closedLoadErr = "";
+    softRender();
+    try {
+      if (!closedLoaded || forceFull) {
+        const freshClosed = (await all(R() + "/issues?state=closed&sort=updated&direction=desc", 20)).filter((i) => !i.pull_request);
+        const openIds = new Set(issues.map((x) => x.number));
+        closedIssues = freshClosed.filter((i) => !busy.has(i.number) && !openIds.has(i.number)).concat(closedIssues.filter((i) => busy.has(i.number)));
+        closedLoaded = true;
+      } else {
+        const recentClosed = (await api(R() + "/issues?state=closed&sort=updated&direction=desc&per_page=100")).data;
+        mergeClosed(recentClosed);
+      }
+    } catch (e) {
+      closedLoadErr = "閉じたIssueの読み込みに失敗しました（" + e.message + "）。";
+    }
+    closedLoading = false;
+    softRender();
+  }
+
+  async function ensureComments(id) {
+    if (comments[id] || commentsLoading.has(id)) return;
+    commentsFailed.delete(id);
+    commentsLoading.add(id);
+    softRender();
+    try {
+      comments[id] = await all(R() + "/issues/" + id + "/comments");
+    } catch (e) {
+      commentsFailed.add(id);
+    }
+    commentsLoading.delete(id);
+    softRender();
+  }
+
+  async function loadAll(forceFullClosed) {
     $("status").hidden = false; $("status").textContent = "読み込み中です。";
     try {
       const fresh = (await all(R() + "/issues?state=open")).filter((i) => !i.pull_request);
       // 操作中のIssueは、操作の結果を待っている表示を優先する。
       issues = fresh.filter((i) => !busy.has(i.number)).concat(issues.filter((i) => busy.has(i.number)));
+      const openIds = new Set(issues.map((x) => x.number));
+      closedIssues = closedIssues.filter((x) => busy.has(x.number) || !openIds.has(x.number));
       softRender();
       $("status").hidden = true;
       // 画面のIssueが揃ったら、コメントは裏で取り直す（取れたぶんから反映）。
@@ -176,6 +238,7 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
         comments[i.number] = await all(R() + "/issues/" + i.number + "/comments");
         if (!pending) { pending = true; setTimeout(() => { pending = false; softRender(); }, 300); }
       });
+      loadClosed(!!forceFullClosed);
     } catch (e) {
       $("status").hidden = false;
       $("status").textContent = e.status === 401 ? "トークンが通りませんでした。設定から入れ直してください。" : e.status === 404 ? "リポジトリが見つかりません。名前とトークンの対象を確かめてください。" : "読み込めませんでした（" + e.message + "）。";
@@ -188,10 +251,18 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
   }
 
   // ---- actions ----
-  // guess: 操作が通った後のIssueの姿（閉じるならnull）。先に画面へ出し、失敗したら取り直しで元に戻る。
+  // guess: 操作が通った後のIssueの姿（削除ならnull）。先に画面へ出し、失敗したら取り直しで元に戻る。
   async function act(i, fn, guess) {
     const id = i.number; busy.add(id); delete errs[id];
-    if (guess) { const g = guess(Object.assign({}, i, { labels: i.labels.slice() })); issues = g ? issues.map((x) => (x.number === id ? g : x)) : issues.filter((x) => x.number !== id); }
+    if (guess) {
+      const g = guess(Object.assign({}, i, { labels: i.labels.slice() }));
+      issues = issues.filter((x) => x.number !== id);
+      closedIssues = closedIssues.filter((x) => x.number !== id);
+      if (g) {
+        if (g.state === "closed") closedIssues.unshift(g);
+        else issues.push(g);
+      }
+    }
     render();
     try { await fn(); } catch (e) { errs[id] = "うまくいきませんでした（" + e.message + "）。"; }
     busy.delete(id);
@@ -199,7 +270,11 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
     try {
       const [r, cs] = await Promise.all([api(R() + "/issues/" + id, { allow404: true }), all(R() + "/issues/" + id + "/comments")]);
       issues = issues.filter((x) => x.number !== id);
-      if (r && r.data.state === "open") issues.push(r.data);
+      closedIssues = closedIssues.filter((x) => x.number !== id);
+      if (r && !r.data.pull_request) {
+        if (r.data.state === "open") issues.push(r.data);
+        else if (r.data.state === "closed") closedIssues.push(r.data);
+      }
       comments[id] = cs;
     } catch (e) {}
     softRender();
@@ -209,15 +284,54 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
   const addLabels = (id, labels) => api(R() + "/issues/" + id + "/labels", { method: "POST", body: { labels } });
   const removeLabel = (id, name) => api(R() + "/issues/" + id + "/labels/" + enc(name), { method: "DELETE", allow404: true });
 
-  const okReview = (i) => act(i, async () => {
-    await Promise.all([comment(i.number, "確認OK（ダッシュボードから）"), removeLabel(i.number, "確認待ち")]);
-    await api(R() + "/issues/" + i.number, { method: "PATCH", body: { state: "closed", state_reason: "completed" } });
-  }, () => null);
+  const closeAsOk = (i) => {
+    const drop = ["確認待ち", "差し戻し", "作業中"].filter((n) => labelsOf(i).includes(n));
+    return act(i, async () => {
+      await Promise.all([comment(i.number, "確認OK（ダッシュボードから）"), ...drop.map((n) => removeLabel(i.number, n))]);
+      await api(R() + "/issues/" + i.number, { method: "PATCH", body: { state: "closed", state_reason: "completed" } });
+    }, (copy) => {
+      const closed = withLabels([], drop)(copy);
+      closed.state = "closed";
+      closed.closed_at = new Date().toISOString();
+      return closed;
+    });
+  };
+  const okReview = closeAsOk;
   const ngReview = (i, text) => act(i, async () => {
     await comment(i.number, "## 確認NG\n\n" + text.split(/\r?\n/).map((l) => "> " + l).join("\n") + "\n\n（ダッシュボードから）");
     await Promise.all([removeLabel(i.number, "確認待ち"), addLabels(i.number, ["差し戻し"])]);
     ngOpen.delete(i.number); delete drafts["ng" + i.number];
   }, withLabels(["差し戻し"], ["確認待ち"]));
+  const returnToReview = (i) => {
+    const hadSentBack = labelsOf(i).includes("差し戻し");
+    const drop = ["差し戻し", "作業中"].filter((n) => labelsOf(i).includes(n));
+    const msg = hadSentBack
+      ? "差し戻しを取り消して確認待ちに戻しました（ダッシュボードから）"
+      : "確認待ちに戻しました（ダッシュボードから）";
+    return act(i, async () => {
+      await Promise.all([
+        comment(i.number, msg),
+        ...drop.map((n) => removeLabel(i.number, n)),
+        ...(labelsOf(i).includes("確認待ち") ? [] : [addLabels(i.number, ["確認待ち"])]),
+      ]);
+    }, withLabels(["確認待ち"], drop));
+  };
+  const reopenToReview = (i) => {
+    const drop = ["差し戻し", "作業中"].filter((n) => labelsOf(i).includes(n));
+    return act(i, async () => {
+      await api(R() + "/issues/" + i.number, { method: "PATCH", body: { state: "open" } });
+      await Promise.all([
+        comment(i.number, "再オープンして確認待ちに戻しました（ダッシュボードから）"),
+        ...drop.map((n) => removeLabel(i.number, n)),
+        ...(labelsOf(i).includes("確認待ち") ? [] : [addLabels(i.number, ["確認待ち"])]),
+      ]);
+    }, (copy) => {
+      const opened = withLabels(["確認待ち"], drop)(copy);
+      opened.state = "open";
+      opened.closed_at = null;
+      return opened;
+    });
+  };
   const setReady = (i, name) => {
     const drop = READY.filter((r) => r !== name && labelsOf(i).includes(r));
     return act(i, async () => {
@@ -237,7 +351,8 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
       throw new Error(e.message + "。トークンの権限に Administration（Read and write）を足すと消せることがあります");
     }
     issues = issues.filter((x) => x.number !== i.number);
-  });
+    closedIssues = closedIssues.filter((x) => x.number !== i.number);
+  }, () => null);
   const answer = (i, text) => act(i, async () => { await comment(i.number, "## 答え\n\n" + text); delete drafts["ans" + i.number]; });
 
   // ---- render ----
@@ -260,17 +375,20 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
     $("settings").hidden = !setup && !settingsOpen;
     $("tabs").hidden = $("view").hidden = $("search-row").hidden = setup || settingsOpen;
     if (setup || settingsOpen) { $("status").hidden = true; $("set-repo").value = $("set-repo").value || cfg.repo; return; }
+    const q = $("search").value.trim();
+    $("search-clear").hidden = !q;
     const counts = {}; for (const [k] of TABS) counts[k] = 0; for (const i of issues) counts[groupOf(i)]++;
     const tabs = $("tabs"); tabs.replaceChildren();
     for (const [k, label] of TABS) {
       const b = el("button", null, label + (k === "memo" ? "" : " " + counts[k]));
-      b.setAttribute("role", "tab"); b.setAttribute("aria-selected", String(tab === k));
-      b.onclick = () => { tab = k; store.set("tab", k); render(); };
+      b.setAttribute("role", "tab"); b.setAttribute("aria-selected", String(!q && tab === k));
+      b.onclick = () => {
+        if ($("search").value) $("search").value = "";
+        tab = k; store.set("tab", k); render();
+      };
       tabs.append(b);
     }
     const v = $("view"); v.replaceChildren();
-    const q = $("search").value.trim();
-    $("search-clear").hidden = !q;
     if (q) { renderSearch(v, q); return; }
     if (tab === "memo") { v.append(memoForm()); return; }
     const list = issues.filter((i) => groupOf(i) === tab).sort((a, b) => b.number - a.number);
@@ -287,60 +405,140 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
   }
 
   // ---- search ----
-  // 開いているIssueは手元の一覧から、番号・題名・本文・ラベル・読み込んだコメントで探す（空白区切りはすべて含むもの）。
-  // 閉じたIssueはGitHubの検索APIで、ボタンを押したときだけ探す。
+  // 着手状態に関わらず開いているIssue・閉じたIssueの双方を検索する（空白区切りはすべて含むもの）。
+  // 手元の全件キャッシュで番号・題名・本文・ラベル・取得済みコメントを即時検索し、閉じたIssueの未取得コメントは検索APIでも補完する。
   const TAB_NAME = Object.fromEntries(TABS);
-  let closedHits = null, closedFor = "", closedBusy = false, closedErr = "";
+  const CLOSED_PAGE_STEP = 25;
+  let closedFor = "", closedLimit = CLOSED_PAGE_STEP, closedSearchTimer = 0, closedSearchBusy = false, closedSearchErr = "";
+  const closedApiHits = {}, missingNumTried = new Set();
+
   function matches(i, words) {
     const hay = ("#" + i.number + "\n" + i.title + "\n" + (i.body || "") + "\n" + labelsOf(i).join(" ") + "\n" + (comments[i.number] || []).map((c) => c.body).join("\n")).toLowerCase();
     return words.every((w) => /^#?\d+$/.test(w) ? i.number === +w.replace("#", "") || hay.includes(w) : hay.includes(w));
   }
+  async function fetchMissingByNumber(num) {
+    if (missingNumTried.has(num)) return;
+    missingNumTried.add(num);
+    try {
+      const r = await api(R() + "/issues/" + num, { allow404: true });
+      if (!r || !r.data || r.data.pull_request) return;
+      if (r.data.state === "open") {
+        if (!issues.some((x) => x.number === r.data.number)) issues.push(r.data);
+      } else if (r.data.state === "closed") {
+        mergeClosed([r.data]);
+      }
+      softRender();
+    } catch (e) {}
+  }
+  async function searchClosedApi(q) {
+    if (closedApiHits[q] || closedSearchBusy) return;
+    closedSearchBusy = true; closedSearchErr = "";
+    softRender();
+    try {
+      const apiQ = q.split(/\s+/).filter(Boolean).map((w) => /^#\d+$/.test(w) ? w.slice(1) : w).join(" ");
+      const r = await api("/search/issues?per_page=50&sort=updated&order=desc&q=" + enc("repo:" + cfg.repo + " is:issue is:closed " + apiQ));
+      const items = (r && r.data && r.data.items) || [];
+      mergeClosed(items);
+      closedApiHits[q] = new Set(items.map((x) => x.number));
+    } catch (e) {
+      closedSearchErr = "コメント内の追加検索ができませんでした（" + e.message + "）。";
+    }
+    closedSearchBusy = false;
+    softRender();
+  }
   function renderSearch(v, q) {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-    const hits = issues.filter((i) => matches(i, words)).sort((a, b) => b.number - a.number);
-    v.append(el("p", "lead", "開いているIssueから " + hits.length + " 件。カードはタブと同じように操作できます。"));
-    for (const i of hits) v.append(card(i, true));
-    if (!hits.length) v.append(el("div", "notice", "開いているIssueには見つかりません。"));
-    const box = el("div", "form");
-    if (closedFor !== q) { closedHits = null; closedErr = ""; }
-    if (closedHits == null) {
-      const b = el("button", null, closedBusy ? "閉じたIssueを探しています…" : "閉じたIssueも探す"); b.disabled = closedBusy;
-      b.onclick = () => searchClosed(q);
-      const row = el("div", "actions"); row.append(b); box.append(row);
-    } else {
-      box.append(el("h2", null, "閉じたIssue " + closedHits.length + " 件" + (closedHits.length >= 50 ? "（新しい50件まで）" : "")));
-      for (const i of closedHits) {
-        const c = el("article", "card"); const top = el("div", "top");
-        const a = el("a", "num", "#" + i.number); a.href = i.html_url; a.target = "_blank"; a.rel = "noopener";
-        top.append(a, el("span", "title", i.title), el("span", "pill", "閉じた " + (i.closed_at || "").slice(0, 10)));
-        c.append(top); box.append(c);
+    if (closedFor !== q) {
+      closedFor = q;
+      closedLimit = CLOSED_PAGE_STEP;
+      closedSearchErr = "";
+      clearTimeout(closedSearchTimer);
+      const onlyNumbers = words.every((w) => /^#?\d+$/.test(w));
+      if (!onlyNumbers && !closedApiHits[q]) {
+        closedSearchTimer = setTimeout(() => { if ($("search").value.trim() === q) searchClosedApi(q); }, 450);
       }
     }
-    if (closedErr) box.append(el("div", "err", closedErr));
-    v.append(box);
-  }
-  async function searchClosed(q) {
-    closedBusy = true; closedErr = ""; closedFor = q; render();
-    try {
-      const r = await api("/search/issues?per_page=50&sort=created&order=desc&q=" + enc("repo:" + cfg.repo + " is:issue is:closed " + q));
-      closedHits = r.data.items;
-    } catch (e) { closedErr = "探せませんでした（" + e.message + "）。"; }
-    closedBusy = false; softRender();
+    for (const w of words) {
+      if (/^#?\d+$/.test(w)) {
+        const num = +w.replace("#", "");
+        if (num > 0 && !issues.some((x) => x.number === num) && !closedIssues.some((x) => x.number === num)) {
+          fetchMissingByNumber(num);
+        }
+      }
+    }
+    const openHits = issues.filter((i) => matches(i, words)).sort((a, b) => b.number - a.number);
+    const apiSet = closedApiHits[q];
+    const closedHits = closedIssues
+      .filter((i) => matches(i, words) || (apiSet && apiSet.has(i.number)))
+      .sort((a, b) => b.number - a.number);
+    const loadingNote = closedLoading ? "（閉じたIssueを読み込み中…）" : closedSearchBusy ? "（コメント内を検索中…）" : "";
+    v.append(el("p", "lead", "全状態から検索：開いている " + openHits.length + " 件・閉じた " + closedHits.length + " 件" + loadingNote));
+    if (closedLoadErr) v.append(el("div", "err", closedLoadErr));
+    if (closedSearchErr) v.append(el("div", "muted", closedSearchErr));
+    if (openHits.length) {
+      v.append(el("h2", null, "開いているIssue（" + openHits.length + "件）"));
+      for (const i of openHits) v.append(card(i, true));
+    }
+    if (closedHits.length) {
+      v.append(el("h2", null, "閉じたIssue（" + closedHits.length + "件）"));
+      const shown = closedHits.slice(0, closedLimit);
+      for (const i of shown) v.append(card(i, true));
+      if (closedHits.length > closedLimit) {
+        const moreRow = el("div", "actions");
+        const more = el("button", null, "もっと見る（残り " + (closedHits.length - closedLimit) + " 件）");
+        more.onclick = () => { closedLimit += CLOSED_PAGE_STEP; render(); };
+        moreRow.append(more);
+        v.append(moreRow);
+      }
+    }
+    if (!openHits.length && !closedHits.length && !closedLoading && !closedSearchBusy) {
+      v.append(el("div", "notice", "該当するIssueは見つかりませんでした。"));
+    }
   }
 
   function head(i, showTab) {
     const top = el("div", "top");
     const a = el("a", "num", "#" + i.number); a.href = i.html_url; a.target = "_blank"; a.rel = "noopener";
     top.append(a, el("span", "title", i.title));
+    if (i.state === "closed") {
+      top.append(el("span", "pill", "閉じた " + (i.closed_at || "").slice(0, 10)));
+      return top;
+    }
     if (showTab) top.append(el("span", "pill", TAB_NAME[groupOf(i)]));
     for (const L of labelsOf(i)) if (L === "作業中" || L === "差し戻し") top.append(el("span", "pill" + (L === "差し戻し" ? " ng" : ""), L));
     return top;
   }
 
+  function commentItem(c, index, isLatest) {
+    const item = el("div", "comment-item");
+    const meta = el("div", "comment-meta");
+    const who = c.user && c.user.login ? " · " + c.user.login : "";
+    const prefix = index != null ? "#" + index + " · " : "";
+    meta.append(el("span", null, prefix + fmtTime(c.created_at) + who));
+    if (isLatest) meta.append(el("span", "pill", "最新"));
+    item.append(meta, el("div", "quote", (c.body || "").trim()));
+    return item;
+  }
+
+  function bindDetails(d, set, id, onOpen) {
+    d.open = set.has(id);
+    d.addEventListener("toggle", () => {
+      if (!d.isConnected) return;
+      if (d.open) { set.add(id); if (onOpen) onOpen(); }
+      else set.delete(id);
+    });
+  }
+
   function card(i, showTab) {
     const c = el("article", "card"); c.append(head(i, showTab));
     const cs = comments[i.number];
-    const g = groupOf(i), id = i.number, dis = busy.has(id);
+    const id = i.number, dis = busy.has(id);
+    if (i.state === "closed") {
+      c.append(footer(i));
+      if (errs[id]) c.append(el("div", "err", errs[id]));
+      return c;
+    }
+    const g = groupOf(i);
     if (g === "review") {
       if (!cs) c.append(el("p", "muted", "確認手順を読み込み中…"));
       else {
@@ -352,7 +550,12 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
           const exe = /^exe:\s*(.+)$/m.exec(sec || ""); if (exe) c.append(el("div", "exe", exe[1].trim()));
           const ol = el("ol", "steps"); for (const s of bullets(sec)) ol.append(el("li", null, s)); c.append(ol);
           const interp = bullets(section(body, "解釈・決めたこと"));
-          if (interp.length) { const d = el("details"); d.append(el("summary", null, "実装役の解釈・決めたこと（" + interp.length + "）")); const ul = el("ul", "plain"); for (const s of interp) ul.append(el("li", null, s)); d.append(ul); c.append(d); }
+          if (interp.length) {
+            const d = el("details"); d.append(el("summary", null, "実装役の解釈・決めたこと（" + interp.length + "）"));
+            const ul = el("ul", "plain"); for (const s of interp) ul.append(el("li", null, s)); d.append(ul);
+            bindDetails(d, interpOpen, id);
+            c.append(d);
+          }
         }
       }
       if (!ngOpen.has(id)) {
@@ -370,7 +573,31 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
         row.append(send, cancel); c.append(t, row);
       }
     } else if (g === "active") {
-      if (cs) { const k = lastWith(cs, "確認NG"); if (k >= 0) c.append(el("div", "quote ng", section(cs[k].body, "確認NG").replace(/^>\s?/gm, "").replace(/（ダッシュボードから）\s*$/, "").trim())); }
+      if (cs) {
+        const k = lastWith(cs, "確認NG");
+        if (k >= 0) {
+          c.append(el("div", "quote ng", section(cs[k].body, "確認NG").replace(/^>\s?/gm, "").replace(/（ダッシュボードから）\s*$/, "").trim()));
+          const after = cs.slice(k + 1).filter((x) => (x.body || "").trim());
+          if (after.length) {
+            const box = el("div", "form");
+            box.append(el("h2", null, "差し戻し後のコメント（" + after.length + "）"));
+            for (const x of after) box.append(commentItem(x, null, false));
+            c.append(box);
+          }
+        }
+      }
+      const L = labelsOf(i);
+      if (L.includes("差し戻し")) {
+        const row = el("div", "actions");
+        const ok = el("button", "ok", "OK"); ok.disabled = dis; ok.onclick = () => closeAsOk(i);
+        const back = el("button", null, "確認待ちに戻す"); back.disabled = dis; back.onclick = () => returnToReview(i);
+        row.append(ok, back); c.append(row);
+      } else if (L.includes("作業中")) {
+        const row = el("div", "actions");
+        const back = el("button", "small", "確認待ちに戻す"); back.disabled = dis;
+        back.onclick = () => { if (confirm("#" + id + " は「作業中」です。「確認待ち」に戻しますか？")) returnToReview(i); };
+        row.append(back); c.append(row);
+      }
     } else {
       c.append(readySeg(i));
       if (g === "spec" || g === "hold") {
@@ -396,7 +623,7 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
     return c;
   }
 
-  // どのタブのカードからも、コメントと削除ができる。
+  // どのタブ・状態のカードからも、本文・全コメントの閲覧、コメント投稿、削除ができる。
   function footer(i) {
     const id = i.number, dis = busy.has(id), wrap = el("div", "form");
     if (cmOpen.has(id)) {
@@ -409,13 +636,53 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
       row.append(send, cancel); wrap.append(t, row);
     }
     const row = el("div", "actions");
-    const n = (comments[id] || []).length;
-    if (!cmOpen.has(id)) { const b = el("button", "link", "コメント" + (n ? "（" + n + "件）" : "")); b.disabled = dis; b.onclick = () => { cmOpen.add(id); render(); const t = $("cm-" + id); if (t) t.focus(); }; row.append(b); }
-    const lastC = (comments[id] || [])[n - 1];
-    let last = null; if (lastC) { last = el("details"); last.append(el("summary", null, "最後のコメント")); last.append(el("div", "quote", lastC.body.trim())); }
+    if (!cmOpen.has(id)) {
+      const b = el("button", "link", "コメントを書く"); b.disabled = dis;
+      b.onclick = () => { cmOpen.add(id); render(); const t = $("cm-" + id); if (t) t.focus(); };
+      row.append(b);
+    }
+    if (i.state === "closed") {
+      const reopen = el("button", "link", "確認待ちに戻す"); reopen.disabled = dis;
+      reopen.onclick = () => { if (confirm("#" + id + "「" + i.title + "」を再オープンして「確認待ち」に戻しますか？")) reopenToReview(i); };
+      row.append(reopen);
+    }
     const del = el("button", "link danger", "削除"); del.disabled = dis;
     del.onclick = () => { if (confirm("#" + id + "「" + i.title + "」を削除します。元に戻せません。")) removeIssue(i); };
-    row.append(del); wrap.append(row); if (last) wrap.append(last);
+    row.append(del); wrap.append(row);
+
+    const bodyText = (i.body || "").trim();
+    if (bodyText) {
+      const bd = el("details");
+      bd.append(el("summary", null, "Issueの本文"), el("div", "quote", bodyText));
+      bindDetails(bd, bodyOpen, id);
+      wrap.append(bd);
+    }
+
+    const cs = comments[id];
+    const count = cs ? cs.length : (i.comments || 0);
+    if (count > 0 || commentsLoading.has(id)) {
+      const cd = el("details");
+      cd.append(el("summary", null, "コメント（" + count + "件）"));
+      if (!cs) {
+        if (commentsFailed.has(id)) {
+          const errRow = el("div", "actions");
+          errRow.append(el("span", "err", "コメントを読み込めませんでした。"));
+          const retry = el("button", "link", "再試行"); retry.onclick = () => ensureComments(id);
+          errRow.append(retry);
+          cd.append(errRow);
+        } else {
+          cd.append(el("p", "muted", "コメントを読み込み中…"));
+        }
+      } else {
+        const list = el("div", "comment-list");
+        for (let idx = 0; idx < cs.length; idx++) {
+          list.append(commentItem(cs[idx], idx + 1, cs.length > 1 && idx === cs.length - 1));
+        }
+        cd.append(list);
+      }
+      bindDetails(cd, cmListOpen, id, () => { if (!comments[id] && !commentsFailed.has(id)) ensureComments(id); });
+      wrap.append(cd);
+    }
     return wrap;
   }
 
@@ -444,6 +711,7 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
       memoBusy = true; memoErr = ""; render();
       try {
         const r = await api(R() + "/issues", { method: "POST", body: { title, body: (lines.length > 1 ? lines.slice(1).join("\n").trim() + "\n\n" : "") + "（ダッシュボードのメモから）", labels: ["未整理"] } });
+        if (r && r.data) { issues.push(r.data); comments[r.data.number] = []; }
         drafts.memo = ""; memoErr = "#" + r.data.number + " を立てました。";
       } catch (e) { memoErr = "立てられませんでした（" + e.message + "）。"; }
       memoBusy = false; softRender();
@@ -462,10 +730,15 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) { $("set-err").textContent = "リポジトリは owner/name の形で入れてください。"; return; }
     if (!token) { $("set-err").textContent = "トークンを入れてください。"; return; }
     cfg = { repo, token }; store.set("repo", repo); store.set("token", token);
-    $("set-err").textContent = ""; settingsOpen = false; $("set-token").value = ""; loadAll();
+    $("set-err").textContent = ""; settingsOpen = false; $("set-token").value = "";
+    closedIssues = []; closedLoaded = false; comments = {};
+    loadAll(true);
   };
-  $("set-clear").onclick = () => { store.set("repo", ""); store.set("token", ""); cfg = { repo: "", token: "" }; issues = []; settingsOpen = false; render(); };
-  $("reload").onclick = () => { if (cfg.repo && cfg.token) loadAll(); };
+  $("set-clear").onclick = () => {
+    store.set("repo", ""); store.set("token", ""); cfg = { repo: "", token: "" };
+    issues = []; closedIssues = []; closedLoaded = false; comments = {}; settingsOpen = false; render();
+  };
+  $("reload").onclick = () => { if (cfg.repo && cfg.token) loadAll(true); };
   // 変換中（IME）は確定まで待って絞り込む。
   let composing = false, searchTimer = 0;
   $("search").addEventListener("compositionstart", () => { composing = true; });
@@ -473,10 +746,10 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; co
   $("search").addEventListener("input", () => { if (composing) return; clearTimeout(searchTimer); searchTimer = setTimeout(render, 120); });
   $("search").addEventListener("keydown", (e) => { if (e.key === "Escape") { $("search").value = ""; render(); } });
   $("search-clear").onclick = () => { $("search").value = ""; render(); $("search").focus(); };
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && cfg.repo && cfg.token && !busy.size) loadAll(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && cfg.repo && cfg.token && !busy.size) loadAll(false); });
 
   render();
-  if (cfg.repo && cfg.token) loadAll();
+  if (cfg.repo && cfg.token) loadAll(false);
 })();
 </script>
 </body>
